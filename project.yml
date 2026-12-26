@@ -1,0 +1,41 @@
+name: PrecisieScan
+options:
+  bundleIdPrefix: nl.precisiescan
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+targets:
+  PrecisieScan:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - Resources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: PrecisieScan
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSCameraUsageDescription: De camera en LiDAR worden gebruikt om 3D-scans te maken.
+        NSMotionUsageDescription: Bewegingssensoren bepalen wanneer de telefoon stil genoeg is en leggen meetdata vast.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: nl.precisiescan.app
+        SUPPORTS_MACCATALYST: false
+schemes:
+  PrecisieScan:
+    build:
+      targets:
+        PrecisieScan: all
