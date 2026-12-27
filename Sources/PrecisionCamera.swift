@@ -49,6 +49,8 @@ final class PrecisionCamera: NSObject, ObservableObject {
     @Published var stillness: StillnessLevel = .strict
     @Published var segmentCount = 72
     @Published var interval = 4.0
+    @Published var continuousTurn = true
+    @Published var secondsPerTurn = 180.0
     @Published private(set) var ready = false
     @Published private(set) var running = false
     @Published private(set) var busy = false
@@ -79,6 +81,7 @@ final class PrecisionCamera: NSObject, ObservableObject {
     private var closed = false
     private var prepared = false
     private var retried: Set<Int> = []
+    private var turnStart: TimeInterval = 0
 
     private struct Pending {
         let round: Int
@@ -184,7 +187,7 @@ final class PrecisionCamera: NSObject, ObservableObject {
         if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
     }
 
-    private func lock(_ device: AVCaptureDevice, tripod: Bool) {
+    private func lock(_ device: AVCaptureDevice, tripod: Bool, turnShutter: Double?) {
         guard (try? device.lockForConfiguration()) != nil else { return }
         defer { device.unlockForConfiguration() }
         if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
@@ -196,7 +199,15 @@ final class PrecisionCamera: NSObject, ObservableObject {
         let format = device.activeFormat
         let shortest = CMTimeGetSeconds(format.minExposureDuration)
         let longest = CMTimeGetSeconds(format.maxExposureDuration)
-        let choice = ScanMath.exposure(
+        let choice = turnShutter.map {
+            ScanMath.turntableExposure(
+                duration: CMTimeGetSeconds(device.exposureDuration),
+                iso: Double(device.iso),
+                minISO: Double(format.minISO),
+                maxISO: Double(format.maxISO),
+                target: $0
+            )
+        } ?? ScanMath.exposure(
             duration: CMTimeGetSeconds(device.exposureDuration),
             iso: Double(device.iso),
             minISO: Double(format.minISO),
@@ -222,13 +233,26 @@ final class PrecisionCamera: NSObject, ObservableObject {
         }
         prepared = true
         scores = []
+        let turning = tripod && continuousTurn
+        let turnShutter = turning ? ScanMath.turntableShutter(secondsPerTurn: secondsPerTurn, focalPixels: focal) : nil
         cameraQueue.async { [weak self] in
             guard let self else { return }
-            self.lock(device, tripod: tripod)
+            let light = CMTimeGetSeconds(device.exposureDuration) * Double(device.iso)
+            let tooDark = turnShutter.map { light / $0 > 1200 } ?? false
+            self.lock(device, tripod: tripod, turnShutter: turnShutter)
             DispatchQueue.main.async {
                 self.lastShot = ProcessInfo.processInfo.systemUptime
+                self.turnStart = self.lastShot
                 self.running = !self.closed
-                self.status = tripod ? "Laat het plateau stap voor stap draaien" : "Beweeg heel langzaam rond het object"
+                if tooDark {
+                    self.status = "Te weinig licht, foto's worden donker"
+                } else if turning {
+                    self.status = "Laat het plateau rustig doordraaien"
+                } else if tripod {
+                    self.status = "Draai het plateau tussen de foto's"
+                } else {
+                    self.status = "Beweeg heel langzaam rond het object"
+                }
             }
         }
     }
@@ -273,8 +297,16 @@ final class PrecisionCamera: NSObject, ObservableObject {
         let exposure = device.map { CMTimeGetSeconds($0.exposureDuration) } ?? 0.01
         blur = ScanMath.blurPixels(rotationRate: speed, exposure: exposure, focalPixels: focal)
         elevation = ScanMath.elevation(m33: rotation.m33)
-        currentSegment = ScanMath.azimuth(m31: rotation.m31, m32: rotation.m32).map {
-            ScanMath.segment(azimuth: $0, count: segmentCount)
+        if trigger == .orbit {
+            currentSegment = ScanMath.azimuth(m31: rotation.m31, m32: rotation.m32).map {
+                ScanMath.segment(azimuth: $0, count: segmentCount)
+            }
+        } else if !continuousTurn {
+            currentSegment = filled.count
+        } else if prepared {
+            currentSegment = ScanMath.turntableSegment(elapsed: now - turnStart, secondsPerTurn: secondsPerTurn, count: segmentCount)
+        } else {
+            currentSegment = nil
         }
         if blur <= stillness.maximumBlur && acceleration <= stillness.maximumAcceleration {
             if stillSince == nil { stillSince = now }
@@ -288,8 +320,13 @@ final class PrecisionCamera: NSObject, ObservableObject {
             guard let segment = currentSegment, !filled.contains(segment) else { return }
             capture(segment: segment)
         case .turntable:
-            guard now - lastShot >= interval else { return }
-            capture(segment: filled.count)
+            if continuousTurn {
+                guard let segment = currentSegment, !filled.contains(segment) else { return }
+                capture(segment: segment)
+            } else {
+                guard now - lastShot >= interval else { return }
+                capture(segment: filled.count)
+            }
         }
     }
 

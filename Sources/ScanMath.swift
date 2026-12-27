@@ -38,6 +38,22 @@ enum ScanMath {
         return (light / newISO, newISO)
     }
 
+    static func turntableShutter(secondsPerTurn: Double, focalPixels: Double) -> Double {
+        let pixelsPerSecond = 2 * Double.pi / secondsPerTurn * 0.25 * focalPixels
+        return min(1.0 / 30, max(1.0 / 1000, 1 / pixelsPerSecond))
+    }
+
+    static func turntableExposure(duration: Double, iso: Double, minISO: Double, maxISO: Double, target: Double) -> (duration: Double, iso: Double) {
+        let light = duration * iso
+        let newISO = min(min(maxISO, 800), max(minISO, light / target))
+        return (min(target, light / newISO), newISO)
+    }
+
+    static func turntableSegment(elapsed: Double, secondsPerTurn: Double, count: Int) -> Int {
+        let turns = max(0, elapsed) / secondsPerTurn
+        return min(count - 1, Int((turns - turns.rounded(.down)) * Double(count)))
+    }
+
     static func sharpness(pixels: [UInt8], width: Int, height: Int) -> Double {
         guard width > 4, height > 4, pixels.count >= width * height else { return 0 }
         var sum = 0.0

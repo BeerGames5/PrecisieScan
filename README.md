@@ -27,6 +27,14 @@
 
 Bij omdraaien moet de achtergrond egaal zijn of later worden weggemaskeerd. Glanzend, doorzichtig of egaal materiaal heeft matterende scanspray nodig.
 
+## Scannen met een draaiplateau
+
+1. Zet de iPhone op een statief en gebruik een egale achtergrond, liefst zwart of wit. Alleen het plateau en het object mogen patroon hebben.
+2. Leg een vel met druk patroon op het plateau en zet het object erop.
+3. Kies in de instellingen "Draaiplateau", zet "Plateau blijft draaien" aan en meet de tijd van één omwenteling.
+4. Laat het plateau draaien, tik op het object en start de ronde.
+5. Zet het statief hoger of lager voor de volgende ronde.
+
 ## Model maken op Windows
 
 1. Installeer RealityScan via de Epic Games Launcher en open het één keer om in te loggen.

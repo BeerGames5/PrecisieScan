@@ -61,6 +61,7 @@ struct PrecisionView: View {
     @StateObject private var camera: PrecisionCamera
     @Environment(\.dismiss) private var dismiss
     @State private var showSettings = false
+    @State private var measureStart: Date?
 
     init(project: ScanProject) {
         _camera = StateObject(wrappedValue: PrecisionCamera(project: project))
@@ -94,7 +95,7 @@ struct PrecisionView: View {
                 }
             HStack(spacing: 18) {
                 ZStack {
-                    CoverageRing(count: camera.segmentCount, filled: camera.filled, current: camera.trigger == .orbit ? camera.currentSegment : camera.filled.count)
+                    CoverageRing(count: camera.segmentCount, filled: camera.filled, current: camera.currentSegment)
                     VStack(spacing: 0) {
                         Text("\(camera.filled.count)").font(.title2.monospacedDigit().bold())
                         Text("van \(camera.segmentCount)").font(.caption2).foregroundStyle(.secondary)
@@ -160,10 +161,30 @@ struct PrecisionView: View {
                     }
                     .disabled(camera.roundPhotos > 0)
                     if camera.trigger == .turntable {
-                        Stepper("Elke \(Int(camera.interval)) seconden", value: $camera.interval, in: 2...20, step: 1)
+                        Toggle("Plateau blijft draaien", isOn: $camera.continuousTurn)
+                            .disabled(camera.roundPhotos > 0)
+                        if camera.continuousTurn {
+                            Stepper("Eén omwenteling \(Int(camera.secondsPerTurn)) s", value: $camera.secondsPerTurn, in: 15...900, step: 1)
+                                .disabled(camera.roundPhotos > 0)
+                            Button(measureStart == nil ? "Meet omwenteling" : "Stop na één omwenteling") {
+                                if let start = measureStart {
+                                    camera.secondsPerTurn = min(900, max(15, Date().timeIntervalSince(start).rounded()))
+                                    measureStart = nil
+                                } else {
+                                    measureStart = Date()
+                                }
+                            }
+                            .disabled(camera.roundPhotos > 0)
+                        } else {
+                            Stepper("Elke \(Int(camera.interval)) seconden", value: $camera.interval, in: 2...20, step: 1)
+                        }
                     }
                 } footer: {
-                    Text("Bij een draaiplateau staat de iPhone op een statief. Zorg voor een egale achtergrond.")
+                    if camera.trigger == .turntable && camera.continuousTurn {
+                        Text("Een foto elke \(camera.secondsPerTurn / Double(camera.segmentCount), specifier: "%.1f") s. Gemiste foto's maakt de app in de volgende omwenteling. Zet de iPhone op een statief voor een egale achtergrond.")
+                    } else {
+                        Text("Bij een draaiplateau staat de iPhone op een statief voor een egale achtergrond.")
+                    }
                 }
                 Section {
                     Picker("Foto's per ronde", selection: $camera.segmentCount) {
