@@ -26,6 +26,34 @@ enum TriggerMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum TurnMode: String, CaseIterable, Identifiable {
+    case guided = "Met de hand, begeleid"
+    case continuous = "Blijft vanzelf draaien"
+    case timed = "Met de hand, op tijd"
+
+    var id: String { rawValue }
+}
+
+enum TurnSignal: Equatable {
+    case waiting
+    case good
+    case forward
+    case back
+}
+
+final class TurnVoice {
+    private let speaker = AVSpeechSynthesizer()
+
+    func say(_ text: String) {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        speaker.stopSpeaking(at: .immediate)
+        let line = AVSpeechUtterance(string: text)
+        line.voice = AVSpeechSynthesisVoice(language: "nl-NL")
+        speaker.speak(line)
+    }
+}
+
 enum StillnessLevel: String, CaseIterable, Identifiable {
     case strict = "Streng"
     case normal = "Normaal"
@@ -49,7 +77,12 @@ final class PrecisionCamera: NSObject, ObservableObject {
     @Published var stillness: StillnessLevel = .strict
     @Published var segmentCount = 72
     @Published var interval = 4.0
-    @Published var continuousTurn = true
+    @Published var turnMode: TurnMode = .guided
+    @Published var voiceEnabled = true
+    @Published private(set) var turnText = ""
+    @Published private(set) var turnSignal: TurnSignal = .waiting
+    @Published private(set) var turnAngle: Double?
+    @Published private(set) var visibleCodes = 0
     @Published var secondsPerTurn = 180.0
     @Published private(set) var ready = false
     @Published private(set) var running = false
@@ -69,6 +102,13 @@ final class PrecisionCamera: NSObject, ObservableObject {
 
     private let project: ScanProject
     private let output = AVCapturePhotoOutput()
+    private let codeOutput = AVCaptureMetadataOutput()
+    private let tracker = TurntableTracker()
+    private let voice = TurnVoice()
+    private var turnDirection = 0
+    private var shotAngle: Double?
+    private var spoken = ""
+    private var lostSince: TimeInterval?
     private let motion = CMMotionManager()
     private let cameraQueue = DispatchQueue(label: "precisie.camera")
     private let fileQueue = DispatchQueue(label: "precisie.bestanden", qos: .userInitiated)
@@ -147,7 +187,12 @@ final class PrecisionCamera: NSObject, ObservableObject {
             self.session.sessionPreset = .photo
             self.session.inputs.forEach { self.session.removeInput($0) }
             if self.session.canAddInput(input) { self.session.addInput(input) }
-            if self.session.outputs.isEmpty, self.session.canAddOutput(self.output) { self.session.addOutput(self.output) }
+            if !self.session.outputs.contains(self.output), self.session.canAddOutput(self.output) { self.session.addOutput(self.output) }
+            if !self.session.outputs.contains(self.codeOutput), self.session.canAddOutput(self.codeOutput) {
+                self.session.addOutput(self.codeOutput)
+                self.codeOutput.setMetadataObjectsDelegate(self, queue: .main)
+            }
+            if self.codeOutput.availableMetadataObjectTypes.contains(.qr) { self.codeOutput.metadataObjectTypes = [.qr] }
             self.session.commitConfiguration()
             let sizes = camera.activeFormat.supportedMaxPhotoDimensions
             let largest = sizes.max { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }
@@ -229,12 +274,20 @@ final class PrecisionCamera: NSObject, ObservableObject {
             lastShot = ProcessInfo.processInfo.systemUptime
             running = true
             status = "Ronde hervat"
+            spoken = ""
             return
         }
         prepared = true
         scores = []
-        let turning = tripod && continuousTurn
-        let turnShutter = turning ? ScanMath.turntableShutter(secondsPerTurn: secondsPerTurn, focalPixels: focal) : nil
+        let turning = tripod && turnMode == .continuous
+        let guided = tripod && turnMode == .guided
+        if guided && filled.isEmpty {
+            tracker.reset()
+            turnDirection = 0
+            shotAngle = nil
+        }
+        spoken = ""
+        let turnShutter = turning ? ScanMath.turntableShutter(secondsPerTurn: secondsPerTurn, focalPixels: focal) : (guided ? 1.0 / 15 : nil)
         cameraQueue.async { [weak self] in
             guard let self else { return }
             let light = CMTimeGetSeconds(device.exposureDuration) * Double(device.iso)
@@ -248,6 +301,8 @@ final class PrecisionCamera: NSObject, ObservableObject {
                     self.status = "Te weinig licht, foto's worden donker"
                 } else if turning {
                     self.status = "Laat het plateau rustig doordraaien"
+                } else if guided {
+                    self.status = "Volg de aanwijzingen onder in beeld"
                 } else if tripod {
                     self.status = "Draai het plateau tussen de foto's"
                 } else {
@@ -301,7 +356,9 @@ final class PrecisionCamera: NSObject, ObservableObject {
             currentSegment = ScanMath.azimuth(m31: rotation.m31, m32: rotation.m32).map {
                 ScanMath.segment(azimuth: $0, count: segmentCount)
             }
-        } else if !continuousTurn {
+        } else if turnMode == .guided {
+            updateGuide(now)
+        } else if turnMode == .timed {
             currentSegment = filled.count
         } else if prepared {
             currentSegment = ScanMath.turntableSegment(elapsed: now - turnStart, secondsPerTurn: secondsPerTurn, count: segmentCount)
@@ -320,13 +377,80 @@ final class PrecisionCamera: NSObject, ObservableObject {
             guard let segment = currentSegment, !filled.contains(segment) else { return }
             capture(segment: segment)
         case .turntable:
-            if continuousTurn {
+            switch turnMode {
+            case .guided:
+                guard case .hold(let segment) = turnStep, tracker.isStill(at: now) else { return }
+                shotAngle = tracker.angle
+                capture(segment: segment)
+            case .continuous:
                 guard let segment = currentSegment, !filled.contains(segment) else { return }
                 capture(segment: segment)
-            } else {
+            case .timed:
                 guard now - lastShot >= interval else { return }
                 capture(segment: filled.count)
             }
+        }
+    }
+
+    private var turnStep: TurnStep? {
+        guard let angle = tracker.angle, ProcessInfo.processInfo.systemUptime - tracker.lastSeen < 0.5 else { return nil }
+        return TurntableTracker.guide(angle: angle, filled: filled, count: segmentCount, direction: turnDirection)
+    }
+
+    private func speak(_ text: String) {
+        guard voiceEnabled, running, spoken != text else { return }
+        spoken = text
+        voice.say(text)
+    }
+
+    private func updateGuide(_ now: TimeInterval) {
+        let fresh = now - tracker.lastSeen < 0.5
+        visibleCodes = fresh ? tracker.visible : 0
+        turnAngle = tracker.angle
+        currentSegment = tracker.angle.map { TurntableTracker.nearest(angle: $0, count: segmentCount) }
+        guard running else {
+            turnSignal = visibleCodes >= 2 ? .good : .waiting
+            turnText = visibleCodes >= 2 ? "\(visibleCodes) codes zichtbaar, klaar om te starten" : "Leg het draaivel op het plateau en zet de camera schuin erboven"
+            return
+        }
+        if busy {
+            turnSignal = .good
+            turnText = "Niet aanraken, foto wordt gemaakt"
+            return
+        }
+        guard fresh else {
+            turnSignal = .waiting
+            turnText = "Ik zie geen codes. Haal je hand weg of zet de camera hoger"
+            if lostSince == nil { lostSince = now }
+            if let lostSince, now - lostSince > 3 { speak("Ik zie de codes niet") }
+            return
+        }
+        lostSince = nil
+        guard let angle = tracker.angle, let step = turnStep else {
+            turnSignal = .waiting
+            turnText = visibleCodes < 2 ? "Er zijn minstens 2 codes nodig, zet de camera iets hoger" : "Niet draaien, ik bepaal de beginstand"
+            return
+        }
+        if turnDirection == 0, let shotAngle, !filled.isEmpty {
+            let moved = TurntableTracker.signed(angle - shotAngle)
+            if abs(moved) > max(1.2, 120 / Double(segmentCount)) { turnDirection = moved > 0 ? 1 : -1 }
+        }
+        switch step {
+        case .hold:
+            turnSignal = .good
+            turnText = "Stop, handen weg"
+            speak("Stop")
+        case .forward(let degrees):
+            turnSignal = .forward
+            turnText = "Draai nog \(max(1, Int(degrees.rounded())))° verder"
+            speak("Verder")
+        case .back(let degrees):
+            turnSignal = .back
+            turnText = "Te ver, draai \(max(1, Int(degrees.rounded())))° terug"
+            speak("Te ver, iets terug")
+        case .complete:
+            turnSignal = .good
+            turnText = "Helemaal rond"
         }
     }
 
@@ -381,12 +505,14 @@ final class PrecisionCamera: NSObject, ObservableObject {
                 running = false
                 completed = true
                 status = "Ronde \(round) is compleet"
+                if trigger == .turntable, voiceEnabled { voice.say("Ronde klaar") }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
             }
         } else {
             rejectedPhotos += 1
             if let segment = shot.segment { retried.insert(segment) }
             status = "Foto was onscherp en wordt opnieuw gemaakt"
+            spoken = ""
         }
         stillSince = nil
         busy = false
@@ -425,6 +551,18 @@ final class PrecisionCamera: NSObject, ObservableObject {
             return true
         }
         return drawn ? ScanMath.sharpness(pixels: pixels, width: width, height: height) : 0
+    }
+}
+
+extension PrecisionCamera: AVCaptureMetadataOutputObjectsDelegate {
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
+        guard trigger == .turntable, turnMode == .guided else { return }
+        let samples = metadataObjects.compactMap { object -> MarkerSample? in
+            guard let code = object as? AVMetadataMachineReadableCodeObject, let text = code.stringValue else { return nil }
+            guard text.count == 3, text.hasPrefix("PS"), let id = Int(text.dropFirst(2)) else { return nil }
+            return MarkerSample(id: id, corners: code.corners.map { PlanePoint(x: Double($0.x) - 0.5, y: Double($0.y) - 0.5) })
+        }
+        tracker.add(samples, time: ProcessInfo.processInfo.systemUptime, tracking: running)
     }
 }
 

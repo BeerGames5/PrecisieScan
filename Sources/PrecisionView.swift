@@ -57,6 +57,44 @@ struct CoverageRing: View {
     }
 }
 
+struct TurnBanner: View {
+    let text: String
+    let signal: TurnSignal
+
+    private var icon: String {
+        switch signal {
+        case .waiting: return "viewfinder"
+        case .good: return "checkmark.circle.fill"
+        case .forward: return "arrow.right.circle.fill"
+        case .back: return "arrow.uturn.backward.circle.fill"
+        }
+    }
+
+    private var color: Color {
+        switch signal {
+        case .waiting: return .gray
+        case .good: return .green
+        case .forward: return .teal
+        case .back: return .orange
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.title)
+            Text(text)
+                .font(.title3.bold().monospacedDigit())
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.black)
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 64)
+        .background(color, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
 struct PrecisionView: View {
     @StateObject private var camera: PrecisionCamera
     @Environment(\.dismiss) private var dismiss
@@ -93,6 +131,10 @@ struct PrecisionView: View {
                         .background(.black.opacity(0.7), in: Capsule())
                         .padding(10)
                 }
+            if camera.trigger == .turntable && camera.turnMode == .guided && !camera.completed {
+                TurnBanner(text: camera.turnText, signal: camera.turnSignal)
+                    .padding(.horizontal)
+            }
             HStack(spacing: 18) {
                 ZStack {
                     CoverageRing(count: camera.segmentCount, filled: camera.filled, current: camera.currentSegment)
@@ -107,6 +149,9 @@ struct PrecisionView: View {
                         .foregroundStyle(camera.still ? .green : .orange)
                     Text("Onscherpte \(camera.blur, specifier: "%.1f") px")
                     Text("Kijkhoek \(camera.elevation, specifier: "%.0f")°")
+                    if camera.trigger == .turntable && camera.turnMode == .guided {
+                        Text("Codes \(camera.visibleCodes), stand \(Int((camera.turnAngle ?? 0).rounded()))°")
+                    }
                     Text("Totaal \(camera.totalPhotos), afgekeurd \(camera.rejectedPhotos)")
                     if camera.megapixels > 0 {
                         Text("Laatste foto \(camera.megapixels, specifier: "%.0f") MP")
@@ -161,9 +206,12 @@ struct PrecisionView: View {
                     }
                     .disabled(camera.roundPhotos > 0)
                     if camera.trigger == .turntable {
-                        Toggle("Plateau blijft draaien", isOn: $camera.continuousTurn)
-                            .disabled(camera.roundPhotos > 0)
-                        if camera.continuousTurn {
+                        Picker("Draaien", selection: $camera.turnMode) {
+                            ForEach(TurnMode.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .disabled(camera.roundPhotos > 0)
+                        Toggle("Gesproken hulp", isOn: $camera.voiceEnabled)
+                        if camera.turnMode == .continuous {
                             Stepper("Eén omwenteling \(Int(camera.secondsPerTurn)) s", value: $camera.secondsPerTurn, in: 15...900, step: 1)
                                 .disabled(camera.roundPhotos > 0)
                             Button(measureStart == nil ? "Meet omwenteling" : "Stop na één omwenteling") {
@@ -175,12 +223,15 @@ struct PrecisionView: View {
                                 }
                             }
                             .disabled(camera.roundPhotos > 0)
-                        } else {
+                        }
+                        if camera.turnMode == .timed {
                             Stepper("Elke \(Int(camera.interval)) seconden", value: $camera.interval, in: 2...20, step: 1)
                         }
                     }
                 } footer: {
-                    if camera.trigger == .turntable && camera.continuousTurn {
+                    if camera.trigger == .turntable && camera.turnMode == .guided {
+                        Text("Leg het geprinte draaivel onder het object. De app ziet hoe ver je draait en zegt wanneer je moet stoppen.")
+                    } else if camera.trigger == .turntable && camera.turnMode == .continuous {
                         Text("Een foto elke \(camera.secondsPerTurn / Double(camera.segmentCount), specifier: "%.1f") s. Gemiste foto's maakt de app in de volgende omwenteling. Zet de iPhone op een statief voor een egale achtergrond.")
                     } else {
                         Text("Bij een draaiplateau staat de iPhone op een statief voor een egale achtergrond.")

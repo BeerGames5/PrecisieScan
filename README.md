@@ -29,11 +29,14 @@ Bij omdraaien moet de achtergrond egaal zijn of later worden weggemaskeerd. Glan
 
 ## Scannen met een draaiplateau
 
-1. Zet de iPhone op een statief en gebruik een egale achtergrond, liefst zwart of wit. Alleen het plateau en het object mogen patroon hebben.
-2. Leg een vel met druk patroon op het plateau en zet het object erop.
-3. Kies in de instellingen "Draaiplateau", zet "Plateau blijft draaien" aan en meet de tijd van één omwenteling.
-4. Laat het plateau draaien, tik op het object en start de ronde.
-5. Zet het statief hoger of lager voor de volgende ronde.
+1. Print `Printen/draaivel.pdf` op 100% op mat papier, knip de cirkel uit en leg hem in het midden van het plateau. Plak hem vast.
+2. Zet de iPhone op een statief, schuin van boven, met een egale achtergrond.
+3. Kies in de instellingen "Draaiplateau" en "Met de hand, begeleid".
+4. Zet het object in het midden. De app toont hoeveel codes zichtbaar zijn, minstens 2 is nodig.
+5. Start de ronde en volg de aanwijzingen: verder, stop of iets terug. Na elke foto draai je weer.
+6. Zet het statief op een andere hoogte voor de volgende ronde.
+
+Bij een heel lage camera zijn de codes slecht leesbaar. Kies dan "Met de hand, op tijd".
 
 ## Model maken op Windows
 
